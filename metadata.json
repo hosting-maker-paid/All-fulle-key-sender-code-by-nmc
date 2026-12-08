@@ -1,0 +1,6 @@
+{
+  "name": "Roblox Store",
+  "description": "Buy Robux, browse the Marketplace catalog, manage transactions, and send Robux.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
