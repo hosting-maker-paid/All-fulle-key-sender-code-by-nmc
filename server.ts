@@ -8,14 +8,13 @@ import {
   claimProviderKey,
   generateKeyCode,
   getDb,
-  hashPassword,
   issueAdminToken,
   resetDatabaseToDefaults,
   revokeAdminToken,
   saveDb,
+  updateAdminPassword,
   verifyAdminCredentials,
   verifyAdminToken,
-  verifyPassword,
   verifyStoreKey,
   type KeyStatus,
   type KeyTier,
@@ -25,6 +24,77 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+interface FirebasePublicConfig {
+  projectId: string;
+  appId?: string;
+  apiKey: string;
+  authDomain: string;
+  firestoreDatabaseId: string;
+  storageBucket?: string;
+  messagingSenderId?: string;
+  measurementId?: string;
+  oAuthClientId?: string;
+}
+
+function loadFirebasePublicConfig(): FirebasePublicConfig | null {
+  try {
+    const cfgPath = path.resolve(__dirname, "firebase-applet-config.json");
+    if (!fs.existsSync(cfgPath)) return null;
+    const raw = fs.readFileSync(cfgPath, "utf-8");
+    const parsed = JSON.parse(raw) as FirebasePublicConfig;
+    if (!parsed || !parsed.apiKey || !parsed.projectId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(
+  idToken: string
+): Promise<{ valid: boolean; uid?: string; email?: string; emailVerified?: boolean; error?: string }> {
+  const token = String(idToken || "").trim();
+  if (!token) {
+    return { valid: false, error: "Firebase ID token is required." };
+  }
+  const cfg = loadFirebasePublicConfig();
+  if (!cfg || !cfg.apiKey) {
+    return { valid: false, error: "Firebase configuration unavailable on server." };
+  }
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken: token }),
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    const json = (await res.json().catch(() => ({}))) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; disabled?: boolean }>;
+      error?: { message?: string };
+    };
+    if (!res.ok || !Array.isArray(json.users) || json.users.length === 0) {
+      return { valid: false, error: json.error?.message || "Invalid or expired Google session token." };
+    }
+    const user = json.users[0];
+    if (user.disabled) {
+      return { valid: false, error: "This Google account is disabled." };
+    }
+    if (!user.email) {
+      return { valid: false, error: "Google account email not found." };
+    }
+    return {
+      valid: true,
+      uid: user.localId || "",
+      email: user.email,
+      emailVerified: Boolean(user.emailVerified),
+    };
+  } catch {
+    return { valid: false, error: "Could not verify Google token with Firebase Auth." };
+  }
+}
 
 const DEFAULT_AVATAR =
   "https://tr.rbxcdn.com/30DAY-AvatarHeadshot-310966282D3529E36976BF6B07B1DC90-Png/150/150/AvatarHeadshot/Png/noFilter";
@@ -619,8 +689,78 @@ async function startServer() {
   app.post("/api/player-profile", (_req, res) => {
     res.json({ success: true });
   });
-  app.post("/api/sync-google-key", (_req, res) => {
-    res.json({ success: true, allowed: true });
+  app.get("/firebase-applet-config.json", (_req, res) => {
+    const cfg = loadFirebasePublicConfig();
+    if (!cfg) {
+      return res.status(404).json({ error: "Firebase config not found." });
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(cfg);
+  });
+
+  app.post("/api/sync-google-key", async (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const authHeader = String(req.headers.authorization || "");
+    const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const idToken = bearerToken || String(body.idToken || "").trim();
+
+    const verified = await verifyFirebaseIdToken(idToken);
+    if (!verified.valid || !verified.email) {
+      return res.status(401).json({
+        success: false,
+        allowed: false,
+        error: verified.error || "Unauthorized Google sign-in token.",
+      });
+    }
+
+    const email = verified.email.trim();
+    const emailLower = email.toLowerCase();
+    const db = getDb();
+    const now = Date.now();
+    const requestedKey = String(body.key || "").trim().toUpperCase();
+
+    const isKeyUsable = (rec: (typeof db.keys)[number]) =>
+      rec.status === "active" && (rec.expiresAt === 0 || rec.expiresAt > now);
+
+    if (requestedKey) {
+      const targetRec = db.keys.find((k) => k.key.toUpperCase() === requestedKey);
+      if (
+        targetRec &&
+        isKeyUsable(targetRec) &&
+        (!targetRec.boundEmail || targetRec.boundEmail.trim().toLowerCase() === emailLower)
+      ) {
+        if (targetRec.boundEmail.trim().toLowerCase() !== emailLower) {
+          targetRec.boundEmail = email;
+          addAuditLog("GOOGLE_SYNC", email, `Synced key ${targetRec.key} with Google account`);
+          saveDb();
+        }
+      }
+    }
+
+    const activeForEmail =
+      (requestedKey
+        ? db.keys.find(
+            (k) =>
+              k.key.toUpperCase() === requestedKey &&
+              isKeyUsable(k) &&
+              k.boundEmail.trim().toLowerCase() === emailLower
+          )
+        : undefined) ||
+      db.keys.find(
+        (k) => isKeyUsable(k) && k.boundEmail.trim().toLowerCase() === emailLower
+      );
+
+    return res.json({
+      success: true,
+      allowed: true,
+      email,
+      uid: verified.uid || "",
+      hasActiveKey: Boolean(activeForEmail),
+      key: activeForEmail ? activeForEmail.key : "",
+      tier: activeForEmail ? activeForEmail.tier : "basic",
+      expiresAt: activeForEmail ? activeForEmail.expiresAt : 0,
+      permissions: activeForEmail ? db.tierPermissions[activeForEmail.tier] : undefined,
+    });
   });
   app.get("/health", (_req, res) => {
     res.json({ ok: true });
@@ -1033,19 +1173,16 @@ async function startServer() {
   });
 
   app.post("/api/admin/change-password", requireAdmin, (req, res) => {
-    const adminEmail = (req as express.Request & { adminEmail?: string }).adminEmail || "admin";
+    const adminEmail = (req as express.Request & { adminEmail?: string }).adminEmail || "";
     const currentPassword = String(req.body?.currentPassword || "");
     const newPassword = String(req.body?.newPassword || "");
     if (!newPassword || newPassword.length < 6) {
       return res.status(400).json({ success: false, error: "New password must be at least 6 characters." });
     }
-    const db = getDb();
-    if (!verifyPassword(currentPassword, db.admin.passwordHash)) {
+    if (!updateAdminPassword(adminEmail, currentPassword, newPassword)) {
       return res.status(401).json({ success: false, error: "Current password is incorrect." });
     }
-    db.admin.passwordHash = hashPassword(newPassword);
-    addAuditLog("ADMIN_PASSWORD_CHANGED", adminEmail, "Updated admin panel password");
-    saveDb();
+    addAuditLog("ADMIN_PASSWORD_CHANGED", adminEmail || "admin", "Updated admin panel password");
     res.json({ success: true });
   });
 

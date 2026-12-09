@@ -21,7 +21,7 @@
         <!-- Signed-in user sync bar -->
         <div id="gateway-user-bar" class="w-full mb-3 px-3 py-2 rounded-xl bg-blue-50/70 border border-blue-200/80 hidden items-center justify-between transition-all">
           <div class="flex items-center gap-2 min-w-0">
-            <img id="gateway-user-avatar" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23007DF5'><circle cx='12' cy='8' r='4'/><path d='M12 14c-6.1 0-8 4-8 4v2h16v-2s-1.9-4-8-4z'/></svg>" alt="Sync User" class="w-7 h-7 rounded-full border border-blue-300 object-cover flex-shrink-0"/>
+            <img id="gateway-user-avatar" referrerpolicy="no-referrer" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23007DF5'><circle cx='12' cy='8' r='4'/><path d='M12 14c-6.1 0-8 4-8 4v2h16v-2s-1.9-4-8-4z'/></svg>" alt="Sync User" class="w-7 h-7 rounded-full border border-blue-300 object-cover flex-shrink-0"/>
             <div class="flex flex-col min-w-0 text-left">
               <span id="gateway-user-name" class="text-xs font-bold text-slate-800 truncate">Synced Account</span>
               <span id="gateway-user-email" class="text-[10px] text-slate-500 font-mono truncate">user@gmail.com</span>
@@ -219,21 +219,6 @@
     </div>
   </div>
 
-  <!-- Sync Email Modal -->
-  <div id="sync-email-modal" class="fixed inset-0 z-[110] hidden items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-    <div class="bg-white w-full max-w-xs rounded-2xl border border-slate-200 shadow-2xl p-5 relative text-slate-900">
-      <button id="close-sync-modal" type="button" class="absolute top-3 right-3 text-slate-400 hover:text-slate-600 w-7 h-7 rounded-full hover:bg-slate-100 flex items-center justify-center cursor-pointer">
-        <i class="fa-solid fa-xmark text-sm"></i>
-      </button>
-      <h3 class="text-base font-bold text-slate-900 mb-1">Sync Account</h3>
-      <p class="text-xs text-slate-500 mb-3">Enter your email to link your active access key session.</p>
-      <input id="sync-email-input" type="email" placeholder="you@gmail.com" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-blue-500 mb-3"/>
-      <button id="save-sync-email-btn" type="button" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded-xl text-xs cursor-pointer transition-colors">
-        Save & Sync
-      </button>
-    </div>
-  </div>
-
   <!-- Bottom Corner Controls -->
   <div class="fixed bottom-4 left-4 z-50 flex items-center gap-2">
     <a href="/admin" class="flex items-center gap-2 bg-white/90 backdrop-blur-md border border-slate-200 rounded-full px-3.5 py-1.5 text-xs font-semibold text-slate-700 shadow-md hover:border-blue-500 hover:text-blue-600 transition-all active:scale-95">
@@ -242,6 +227,6 @@
     </a>
   </div>
 
-  <script src="/assets/js/services/gateway-app.js"></script>
+  <script type="module" src="/assets/js/services/gateway-app.js?v=17"></script>
 </body>
 </html>

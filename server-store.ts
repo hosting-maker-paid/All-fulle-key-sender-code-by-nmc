@@ -94,11 +94,14 @@ export interface AuditLogEntry {
   timestamp: number;
 }
 
+export interface AdminAccount {
+  email: string;
+  passwordHash: string;
+}
+
 export interface StoreDatabase {
-  admin: {
-    email: string;
-    passwordHash: string;
-  };
+  admin: AdminAccount;
+  admins: AdminAccount[];
   gateway: {
     title: string;
     subtitle: string;
@@ -127,9 +130,21 @@ export interface StoreDatabase {
 }
 
 const DEFAULT_ADMIN_EMAIL = "namoc766@gmail.com";
-// Salted scrypt hash for initial admin bootstrap (never stores plaintext in code)
+// Salted scrypt hashes for initial admin bootstrap (never stores plaintext in code)
 const DEFAULT_ADMIN_HASH =
   "2405b75161f784943e254d100539a719:93c125e6ba6fd59dfac1f137b0e3eb3673a17bd18f57f33aae34e4ca90bc9963a080ba0fea2b917903fcd764d34892c7387a1a23d645c2907926928b38924674";
+
+const DEFAULT_ADMINS: AdminAccount[] = [
+  {
+    email: DEFAULT_ADMIN_EMAIL,
+    passwordHash: DEFAULT_ADMIN_HASH,
+  },
+  {
+    email: "manjirosano44122@mtc.hub",
+    passwordHash:
+      "b9a7da5a2b785eb15ae829dcb2bc4e85:b74bcd20bb5ed5476666726362dbd4457d265bc539ff3cbec100e8c061453b53a3fb23ef7a0dfcb4031b201a9d997160a16f986cc14a142a54ef992110302ce6",
+  },
+];
 
 const ROOT_DIR = fs.existsSync(path.resolve(process.cwd(), "package.json"))
   ? process.cwd()
@@ -160,10 +175,8 @@ function loadInitialStoreConfig(): Record<string, unknown> {
 function createDefaultDb(): StoreDatabase {
   const now = Date.now();
   return {
-    admin: {
-      email: DEFAULT_ADMIN_EMAIL,
-      passwordHash: DEFAULT_ADMIN_HASH,
-    },
+    admin: { ...DEFAULT_ADMINS[0] },
+    admins: DEFAULT_ADMINS.map((a) => ({ ...a })),
     gateway: {
       title: "Access Gateway",
       subtitle: "Enter your access key below or complete verification to receive a key.",
@@ -265,10 +278,27 @@ db = loadDb();
 function mergeParsedDb(parsed: Partial<StoreDatabase>): StoreDatabase {
   const def = createDefaultDb();
   const parsedProviders = (parsed.gateway && parsed.gateway.providers) || ({} as Partial<Record<ProviderId, ProviderSetting>>);
+  const primaryAdmin: AdminAccount = { ...def.admin, ...(parsed.admin || {}) };
+  const mergedAdmins: AdminAccount[] = [];
+  const seenEmails = new Set<string>();
+  const pushAdmin = (acc?: Partial<AdminAccount>) => {
+    const email = String(acc?.email || "").trim().toLowerCase();
+    const passwordHash = String(acc?.passwordHash || "").trim();
+    if (!email || !passwordHash || seenEmails.has(email)) return;
+    seenEmails.add(email);
+    mergedAdmins.push({ email, passwordHash });
+  };
+  if (Array.isArray(parsed.admins)) {
+    for (const a of parsed.admins) pushAdmin(a);
+  }
+  pushAdmin(primaryAdmin);
+  for (const a of DEFAULT_ADMINS) pushAdmin(a);
+
   return {
     ...def,
     ...parsed,
-    admin: { ...def.admin, ...(parsed.admin || {}) },
+    admin: primaryAdmin,
+    admins: mergedAdmins,
     gateway: {
       ...def.gateway,
       ...(parsed.gateway || {}),
@@ -306,7 +336,11 @@ function loadDb(): StoreDatabase {
   try {
     const primary = tryReadJsonFile(DB_PATH);
     if (primary) {
-      return mergeParsedDb(primary);
+      const merged = mergeParsedDb(primary);
+      if (!Array.isArray(primary.admins) || primary.admins.length !== merged.admins.length) {
+        saveDb(merged);
+      }
+      return merged;
     }
   } catch (err) {
     console.warn("[store-db] Primary DB read failed, checking backup:", (err as Error).message);
@@ -399,17 +433,51 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 
 export function verifyAdminCredentials(email: string, password: string): boolean {
   const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail || !password) return false;
+
   const envEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
   const envPass = process.env.ADMIN_PASSWORD || "";
-  const expectedEmail = envEmail || db.admin.email.toLowerCase();
-
-  if (!cleanEmail || cleanEmail !== expectedEmail) return false;
-  if (envPass) {
+  if (envEmail && envPass && cleanEmail === envEmail) {
     const a = Buffer.from(password);
     const b = Buffer.from(envPass);
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return true;
+    }
   }
-  return verifyPassword(password, db.admin.passwordHash);
+
+  const list = Array.isArray(db.admins) && db.admins.length > 0 ? db.admins : [db.admin];
+  const matched = list.find((item) => item.email.trim().toLowerCase() === cleanEmail);
+  if (matched) {
+    return verifyPassword(password, matched.passwordHash);
+  }
+  if (db.admin.email.trim().toLowerCase() === cleanEmail) {
+    return verifyPassword(password, db.admin.passwordHash);
+  }
+  return false;
+}
+
+export function updateAdminPassword(email: string, currentPassword: string, newPassword: string): boolean {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!cleanEmail) return false;
+  if (!Array.isArray(db.admins)) {
+    db.admins = [{ ...db.admin }];
+  }
+  const target = db.admins.find((item) => item.email.trim().toLowerCase() === cleanEmail);
+  const currentHash = target ? target.passwordHash : db.admin.email.trim().toLowerCase() === cleanEmail ? db.admin.passwordHash : "";
+  if (!currentHash || !verifyPassword(currentPassword, currentHash)) {
+    return false;
+  }
+  const nextHash = hashPassword(newPassword);
+  if (target) {
+    target.passwordHash = nextHash;
+  } else {
+    db.admins.push({ email: cleanEmail, passwordHash: nextHash });
+  }
+  if (db.admin.email.trim().toLowerCase() === cleanEmail) {
+    db.admin.passwordHash = nextHash;
+  }
+  saveDb();
+  return true;
 }
 
 export function issueAdminToken(email: string): string {
