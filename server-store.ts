@@ -52,6 +52,8 @@ export interface ProviderSetting {
   tag: string;
   subtitle: string;
   cooldownMinutes: number;
+  targetUrl: string;
+  waitSeconds: number;
 }
 
 export interface TierPermission {
@@ -129,8 +131,13 @@ const DEFAULT_ADMIN_EMAIL = "namoc766@gmail.com";
 const DEFAULT_ADMIN_HASH =
   "2405b75161f784943e254d100539a719:93c125e6ba6fd59dfac1f137b0e3eb3673a17bd18f57f33aae34e4ca90bc9963a080ba0fea2b917903fcd764d34892c7387a1a23d645c2907926928b38924674";
 
-const DATA_DIR = path.resolve(__dirname, "data");
+const ROOT_DIR = fs.existsSync(path.resolve(process.cwd(), "package.json"))
+  ? process.cwd()
+  : __dirname;
+const DATA_DIR = path.resolve(ROOT_DIR, "data");
 const DB_PATH = path.join(DATA_DIR, "store-db.json");
+const DB_BACKUP_PATH = path.join(DATA_DIR, "store-db.json.bak");
+const DB_TMP_PATH = path.join(DATA_DIR, "store-db.json.tmp");
 
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
 const activeAdminTokens = new Map<string, { email: string; expiresAt: number }>();
@@ -177,6 +184,8 @@ function createDefaultDb(): StoreDatabase {
           tag: "FAST",
           subtitle: "Fast Key",
           cooldownMinutes: 0,
+          targetUrl: "",
+          waitSeconds: 5,
         },
         lootlabs: {
           enabled: true,
@@ -187,6 +196,8 @@ function createDefaultDb(): StoreDatabase {
           tag: "",
           subtitle: "Quick Tasks",
           cooldownMinutes: 0,
+          targetUrl: "",
+          waitSeconds: 5,
         },
         mtc_ads: {
           enabled: true,
@@ -197,6 +208,8 @@ function createDefaultDb(): StoreDatabase {
           tag: "POPULAR",
           subtitle: "Made by MTC",
           cooldownMinutes: 0,
+          targetUrl: "",
+          waitSeconds: 5,
         },
       },
     },
@@ -249,40 +262,68 @@ function createDefaultDb(): StoreDatabase {
 let db: StoreDatabase;
 db = loadDb();
 
+function mergeParsedDb(parsed: Partial<StoreDatabase>): StoreDatabase {
+  const def = createDefaultDb();
+  const parsedProviders = (parsed.gateway && parsed.gateway.providers) || ({} as Partial<Record<ProviderId, ProviderSetting>>);
+  return {
+    ...def,
+    ...parsed,
+    admin: { ...def.admin, ...(parsed.admin || {}) },
+    gateway: {
+      ...def.gateway,
+      ...(parsed.gateway || {}),
+      providers: {
+        linkvertise: { ...def.gateway.providers.linkvertise, ...(parsedProviders.linkvertise || {}) },
+        lootlabs: { ...def.gateway.providers.lootlabs, ...(parsedProviders.lootlabs || {}) },
+        mtc_ads: { ...def.gateway.providers.mtc_ads, ...(parsedProviders.mtc_ads || {}) },
+      },
+    },
+    tierPermissions: { ...def.tierPermissions, ...(parsed.tierPermissions || {}) },
+    keys: Array.isArray(parsed.keys) ? parsed.keys : def.keys,
+    bans: Array.isArray(parsed.bans) ? parsed.bans : [],
+    announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
+    supportTickets: Array.isArray(parsed.supportTickets) ? parsed.supportTickets : [],
+    auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : def.auditLogs,
+    storeConfig:
+      parsed.storeConfig && Object.keys(parsed.storeConfig).length > 0
+        ? parsed.storeConfig
+        : def.storeConfig,
+    stats: { ...def.stats, ...(parsed.stats || {}) },
+    claimCooldowns: parsed.claimCooldowns || {},
+  };
+}
+
+function tryReadJsonFile(filePath: string): Partial<StoreDatabase> | null {
+  if (!fs.existsSync(filePath)) return null;
+  const raw = fs.readFileSync(filePath, "utf-8");
+  if (!raw || !raw.trim()) return null;
+  const parsed = JSON.parse(raw) as Partial<StoreDatabase>;
+  if (!parsed || typeof parsed !== "object") return null;
+  return parsed;
+}
+
 function loadDb(): StoreDatabase {
   try {
-    if (fs.existsSync(DB_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(DB_PATH, "utf-8")) as Partial<StoreDatabase>;
-      const def = createDefaultDb();
-      return {
-        ...def,
-        ...parsed,
-        admin: { ...def.admin, ...(parsed.admin || {}) },
-        gateway: {
-          ...def.gateway,
-          ...(parsed.gateway || {}),
-          providers: {
-            ...def.gateway.providers,
-            ...((parsed.gateway && parsed.gateway.providers) || {}),
-          },
-        },
-        tierPermissions: { ...def.tierPermissions, ...(parsed.tierPermissions || {}) },
-        keys: Array.isArray(parsed.keys) ? parsed.keys : def.keys,
-        bans: Array.isArray(parsed.bans) ? parsed.bans : [],
-        announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
-        supportTickets: Array.isArray(parsed.supportTickets) ? parsed.supportTickets : [],
-        auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : def.auditLogs,
-        storeConfig:
-          parsed.storeConfig && Object.keys(parsed.storeConfig).length > 0
-            ? parsed.storeConfig
-            : def.storeConfig,
-        stats: { ...def.stats, ...(parsed.stats || {}) },
-        claimCooldowns: parsed.claimCooldowns || {},
-      };
+    const primary = tryReadJsonFile(DB_PATH);
+    if (primary) {
+      return mergeParsedDb(primary);
     }
-  } catch {
-    // ignore corrupt file, rebuild default
+  } catch (err) {
+    console.warn("[store-db] Primary DB read failed, checking backup:", (err as Error).message);
   }
+
+  try {
+    const backup = tryReadJsonFile(DB_BACKUP_PATH);
+    if (backup) {
+      console.warn("[store-db] Recovered store database from backup file.");
+      const recovered = mergeParsedDb(backup);
+      saveDb(recovered);
+      return recovered;
+    }
+  } catch (err) {
+    console.warn("[store-db] Backup DB read failed:", (err as Error).message);
+  }
+
   const initial = createDefaultDb();
   saveDb(initial);
   return initial;
@@ -294,9 +335,26 @@ export function saveDb(next: StoreDatabase = db): void {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2));
-  } catch {
-    // ignore disk errors
+    const serialized = JSON.stringify(db, null, 2);
+    // Validate serialized JSON before touching disk
+    if (!serialized || serialized.length < 20) return;
+
+    // Keep last known good copy in .bak before replacing primary
+    if (fs.existsSync(DB_PATH)) {
+      try {
+        const current = fs.readFileSync(DB_PATH, "utf-8");
+        if (current && current.trim().startsWith("{")) {
+          fs.writeFileSync(DB_BACKUP_PATH, current);
+        }
+      } catch {
+        // ignore backup error
+      }
+    }
+
+    fs.writeFileSync(DB_TMP_PATH, serialized);
+    fs.renameSync(DB_TMP_PATH, DB_PATH);
+  } catch (err) {
+    console.error("[store-db] Failed to persist DB:", (err as Error).message);
   }
 }
 
@@ -414,6 +472,7 @@ export function verifyStoreKey(params: {
   ok: boolean;
   status: number;
   valid: boolean;
+  code?: string;
   error?: string;
   banned?: boolean;
   banUntil?: number;
@@ -424,7 +483,7 @@ export function verifyStoreKey(params: {
 } {
   const cleanKey = String(params.key || "").trim().toUpperCase();
   if (!cleanKey) {
-    return { ok: false, status: 400, valid: false, error: "Access key is required." };
+    return { ok: false, status: 400, valid: false, code: "KEY_REQUIRED", error: "Access key is required." };
   }
 
   const ban = checkTargetBan({ key: cleanKey, userId: params.userId, sessionId: params.sessionId });
@@ -433,6 +492,7 @@ export function verifyStoreKey(params: {
       ok: false,
       status: 403,
       valid: false,
+      code: "KEY_BANNED",
       banned: true,
       banUntil: ban.banUntil,
       reason: ban.reason || "Your access has been restricted by an administrator.",
@@ -442,13 +502,14 @@ export function verifyStoreKey(params: {
 
   const record = db.keys.find((k) => k.key.toUpperCase() === cleanKey);
   if (!record) {
-    return { ok: false, status: 401, valid: false, error: "Invalid key. Please check your key or generate a new one." };
+    return { ok: false, status: 401, valid: false, code: "KEY_NOT_FOUND", error: "Invalid key. Please check your key or generate a new one." };
   }
   if (record.status === "banned") {
     return {
       ok: false,
       status: 403,
       valid: false,
+      code: "KEY_BANNED",
       banned: true,
       banUntil: 0,
       reason: record.banReason || "Key banned by admin.",
@@ -456,13 +517,13 @@ export function verifyStoreKey(params: {
     };
   }
   if (record.status === "revoked") {
-    return { ok: false, status: 401, valid: false, error: "This key has been revoked by an administrator." };
+    return { ok: false, status: 401, valid: false, code: "KEY_REVOKED", error: "This key has been revoked by an administrator." };
   }
   if (record.status === "paused") {
-    return { ok: false, status: 403, valid: false, error: "This key is currently paused by an administrator." };
+    return { ok: false, status: 403, valid: false, code: "KEY_PAUSED", error: "This key is currently paused by an administrator." };
   }
   if (record.expiresAt > 0 && Date.now() >= record.expiresAt) {
-    return { ok: false, status: 401, valid: false, error: "Your access key has expired. Please obtain a fresh key." };
+    return { ok: false, status: 401, valid: false, code: "KEY_EXPIRED", error: "Your access key has expired. Please obtain a fresh key." };
   }
 
   const sid = String(params.sessionId || "").trim() || "sess_" + crypto.randomBytes(4).toString("hex");
@@ -480,6 +541,7 @@ export function verifyStoreKey(params: {
         ok: false,
         status: 403,
         valid: false,
+        code: "DEVICE_LIMIT",
         error: `Device limit reached (${record.maxDevices} max devices). Reset devices or get a new key.`,
       };
     }

@@ -125,6 +125,27 @@
         </div>
       </div>
 
+      <!-- Provider external checkpoint panel (when admin sets Linkvertise / LootLabs / MTC Ads link) -->
+      <div id="provider-checkpoint-panel" class="hidden py-3 flex-col items-center text-center space-y-3">
+        <div class="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center">
+          <i class="fa-solid fa-arrow-up-right-from-square text-lg"></i>
+        </div>
+        <div>
+          <h3 id="checkpoint-title" class="text-sm font-bold text-slate-900">Complete Provider Checkpoint</h3>
+          <p id="checkpoint-desc" class="text-xs text-slate-500 mt-1">Open the verification link below, complete the task, then return here to claim your key.</p>
+        </div>
+        <a id="provider-open-link-btn" href="#" target="_blank" rel="noopener noreferrer" class="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs shadow-md shadow-blue-600/20 flex items-center justify-center gap-2 transition-all">
+          <i class="fa-solid fa-up-right-from-square text-[11px]"></i>
+          <span id="provider-open-link-text">Continue to Provider</span>
+        </a>
+        <button id="provider-claim-ready-btn" type="button" disabled class="w-full bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-2.5 px-4 rounded-xl text-xs transition-all cursor-pointer disabled:cursor-not-allowed">
+          <span id="provider-claim-ready-text">Open link above first</span>
+        </button>
+        <button id="provider-checkpoint-back-btn" type="button" class="text-xs font-semibold text-slate-500 hover:text-slate-700 cursor-pointer pt-1">
+          Choose another method
+        </button>
+      </div>
+
       <div id="provider-grid" class="grid grid-cols-2 gap-3 sm:gap-4">
         <button id="choose-linkvertise" type="button" class="provider-btn provider-linkvertise group relative flex flex-col items-center justify-center p-3 rounded-2xl border-2 hover:shadow-lg hover:shadow-blue-500/10 transition-all min-h-[8.5rem] overflow-hidden cursor-pointer">
           <div class="absolute top-2 left-2 right-2 flex items-center justify-between pointer-events-none z-10">

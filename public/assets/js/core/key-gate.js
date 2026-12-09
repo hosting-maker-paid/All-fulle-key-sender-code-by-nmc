@@ -19,11 +19,12 @@
     return sid;
   }
 
-  function redirectToGateway(reason) {
+  function redirectToGateway(reason, preservedKey) {
     const origin = window.location.pathname + window.location.search;
     const qs = new URLSearchParams();
     if (origin && origin !== "/gateway") qs.set("origin", origin);
     if (reason) qs.set("reason", reason);
+    if (preservedKey) qs.set("key", preservedKey);
     window.location.replace("/gateway" + (qs.toString() ? "?" + qs.toString() : ""));
   }
 
@@ -34,6 +35,10 @@
     localStorage.removeItem("rbx_key_tier");
     localStorage.removeItem("rbx_user_role");
     localStorage.removeItem("rbx_tier_permissions");
+  }
+
+  function isPermanentInvalidCode(code) {
+    return code === "KEY_REVOKED" || code === "KEY_NOT_FOUND";
   }
 
   async function logoutUserKey() {
@@ -129,18 +134,29 @@
         document.documentElement.classList.add("access-granted");
         window.dispatchEvent(new CustomEvent("site:access-granted"));
         window.dispatchEvent(new CustomEvent("transection-demo-changed", { detail: { role: tier, exempt: Boolean(data.permissions?.watermarkExempt) } }));
+      } else if (res.status >= 500 && res.status !== 503) {
+        // Transient server error/restart: keep key and allow cached session if still unexpired
+        const expRaw = localStorage.getItem("site_access_key_expires");
+        const exp = expRaw !== null ? Number(expRaw) : 0;
+        if (expRaw !== null && (exp === 0 || exp > Date.now())) {
+          document.documentElement.classList.add("access-granted");
+        } else {
+          redirectToGateway("Server is reconnecting. Please confirm your key again.", activeKey);
+        }
       } else {
-        clearSavedKey();
-        redirectToGateway(data.error || data.reason || "Access key expired or invalid.");
+        if (isPermanentInvalidCode(data.code)) {
+          clearSavedKey();
+        }
+        redirectToGateway(data.error || data.reason || "Access key expired or invalid.", isPermanentInvalidCode(data.code) ? "" : activeKey);
       }
     } catch {
-      // Allow offline resilience only if key already cached and unexpired
-      const exp = Number(localStorage.getItem("site_access_key_expires") || "0");
-      if (exp === 0 || exp > Date.now()) {
+      // Allow offline resilience only if key already cached and unexpired (never delete key on network blip)
+      const expRaw = localStorage.getItem("site_access_key_expires");
+      const exp = expRaw !== null ? Number(expRaw) : 0;
+      if (expRaw !== null && (exp === 0 || exp > Date.now())) {
         document.documentElement.classList.add("access-granted");
       } else {
-        clearSavedKey();
-        redirectToGateway("Could not verify access key.");
+        redirectToGateway("Could not verify access key.", activeKey);
       }
     }
   }
@@ -161,8 +177,11 @@
       });
       if (res.status === 401 || res.status === 403) {
         const data = await res.json().catch(() => ({}));
-        clearSavedKey();
-        redirectToGateway(data.reason || "Your access key session has ended.");
+        const permanent = isPermanentInvalidCode(data.code);
+        if (permanent) {
+          clearSavedKey();
+        }
+        redirectToGateway(data.reason || "Your access key session has ended.", permanent ? "" : key);
       }
     } catch {}
   }, 25000);

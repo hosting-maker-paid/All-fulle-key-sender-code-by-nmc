@@ -20,6 +20,7 @@ import {
   type KeyStatus,
   type KeyTier,
   type ProviderId,
+  type ProviderSetting,
 } from "./server-store.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -27,6 +28,26 @@ const __dirname = path.dirname(__filename);
 
 const DEFAULT_AVATAR =
   "https://tr.rbxcdn.com/30DAY-AvatarHeadshot-310966282D3529E36976BF6B07B1DC90-Png/150/150/AvatarHeadshot/Png/noFilter";
+
+function sanitizeHttpUrl(raw: unknown): string {
+  const val = String(raw ?? "").trim();
+  if (!val) return "";
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return "";
+}
+
+function isValidHttpUrlOrEmpty(raw: unknown): boolean {
+  const val = String(raw ?? "").trim();
+  if (!val) return true;
+  return sanitizeHttpUrl(val) !== "";
+}
 
 interface RobloxUserItem {
   userId: number;
@@ -324,6 +345,7 @@ async function startServer() {
       success: true,
       maintenanceMode: db.gateway.maintenanceMode,
       maintenanceMessage: db.gateway.maintenanceMessage,
+      buyKeyUrl: sanitizeHttpUrl(db.gateway.buyKeyUrl),
       durations: {
         linkvertise: p.linkvertise.duration,
         lootlabs: p.lootlabs.duration,
@@ -338,6 +360,8 @@ async function startServer() {
           status: p.linkvertise.status,
           tag: p.linkvertise.tag,
           subtitle: p.linkvertise.subtitle,
+          targetUrl: sanitizeHttpUrl(p.linkvertise.targetUrl),
+          waitSeconds: Math.max(0, Number(p.linkvertise.waitSeconds ?? 5)),
         },
         lootlabs: {
           enabled: p.lootlabs.enabled,
@@ -347,6 +371,8 @@ async function startServer() {
           status: p.lootlabs.status,
           tag: p.lootlabs.tag,
           subtitle: p.lootlabs.subtitle,
+          targetUrl: sanitizeHttpUrl(p.lootlabs.targetUrl),
+          waitSeconds: Math.max(0, Number(p.lootlabs.waitSeconds ?? 5)),
         },
         mtc_ads: {
           enabled: p.mtc_ads.enabled,
@@ -356,6 +382,8 @@ async function startServer() {
           status: p.mtc_ads.status,
           tag: p.mtc_ads.tag,
           subtitle: p.mtc_ads.subtitle,
+          targetUrl: sanitizeHttpUrl(p.mtc_ads.targetUrl),
+          waitSeconds: Math.max(0, Number(p.mtc_ads.waitSeconds ?? 5)),
         },
       },
     });
@@ -381,6 +409,7 @@ async function startServer() {
       if (!rec || rec.tier !== "admin") {
         return res.status(503).json({
           valid: false,
+          code: "MAINTENANCE",
           maintenance: true,
           error: db.gateway.maintenanceMessage || "Store is undergoing maintenance.",
         });
@@ -520,18 +549,64 @@ async function startServer() {
     const db = getDb();
     const ban = checkTargetBan({ key, userId, sessionId });
     if (ban) {
-      return res.status(403).json({ success: false, banned: true, reason: ban.reason, banUntil: ban.banUntil });
+      return res.status(403).json({
+        success: false,
+        code: "KEY_BANNED",
+        banned: true,
+        reason: ban.reason,
+        banUntil: ban.banUntil,
+      });
     }
     if (key) {
       const record = db.keys.find((k) => k.key.toUpperCase() === key);
-      if (!record || record.status !== "active" || (record.expiresAt > 0 && Date.now() >= record.expiresAt)) {
-        return res.status(401).json({ success: false, invalid: true });
+      if (!record) {
+        return res.status(401).json({
+          success: false,
+          invalid: true,
+          code: "KEY_NOT_FOUND",
+          reason: "Access key no longer exists.",
+        });
+      }
+      if (record.status === "banned") {
+        return res.status(403).json({
+          success: false,
+          banned: true,
+          code: "KEY_BANNED",
+          reason: record.banReason || "Key banned by admin.",
+        });
+      }
+      if (record.status === "revoked") {
+        return res.status(401).json({
+          success: false,
+          invalid: true,
+          code: "KEY_REVOKED",
+          reason: "This key has been revoked by an administrator.",
+        });
+      }
+      if (record.status === "paused") {
+        return res.status(403).json({
+          success: false,
+          code: "KEY_PAUSED",
+          reason: "This key is currently paused by an administrator.",
+        });
+      }
+      if (record.expiresAt > 0 && Date.now() >= record.expiresAt) {
+        return res.status(401).json({
+          success: false,
+          invalid: true,
+          code: "KEY_EXPIRED",
+          reason: "Your access key has expired. Please obtain a fresh key.",
+        });
       }
       if (sessionId) {
         const sess = record.sessions.find((s) => s.sessionId === sessionId);
         if (sess) {
-          sess.lastSeen = Date.now();
-          saveDb();
+          const now = Date.now();
+          const shouldPersist = now - sess.lastSeen >= 30_000;
+          sess.lastSeen = now;
+          if (shouldPersist) {
+            saveDb();
+          }
         }
       }
     }
@@ -759,12 +834,50 @@ async function startServer() {
     const body = req.body || {};
     const db = getDb();
     if (body.gateway && typeof body.gateway === "object") {
+      if (body.gateway.buyKeyUrl !== undefined && !isValidHttpUrlOrEmpty(body.gateway.buyKeyUrl)) {
+        return res.status(400).json({
+          success: false,
+          error: "Buy Key URL must be empty or start with http:// or https://",
+        });
+      }
+      const incomingProviders = (body.gateway.providers || {}) as Partial<
+        Record<ProviderId, Partial<ProviderSetting>>
+      >;
+      for (const pid of ["linkvertise", "lootlabs", "mtc_ads"] as ProviderId[]) {
+        const inc = incomingProviders[pid];
+        if (inc && inc.targetUrl !== undefined && !isValidHttpUrlOrEmpty(inc.targetUrl)) {
+          return res.status(400).json({
+            success: false,
+            error: `${pid} link must be empty or start with http:// or https://`,
+          });
+        }
+      }
+
+      const mergeProv = (pid: ProviderId) => {
+        const cur = db.gateway.providers[pid];
+        const inc = incomingProviders[pid] || {};
+        return {
+          ...cur,
+          ...inc,
+          targetUrl: inc.targetUrl !== undefined ? sanitizeHttpUrl(inc.targetUrl) : cur.targetUrl,
+          waitSeconds:
+            inc.waitSeconds !== undefined
+              ? Math.min(300, Math.max(0, Number(inc.waitSeconds) || 0))
+              : cur.waitSeconds,
+        };
+      };
+
       db.gateway = {
         ...db.gateway,
         ...body.gateway,
+        buyKeyUrl:
+          body.gateway.buyKeyUrl !== undefined
+            ? sanitizeHttpUrl(body.gateway.buyKeyUrl)
+            : db.gateway.buyKeyUrl,
         providers: {
-          ...db.gateway.providers,
-          ...(body.gateway.providers || {}),
+          linkvertise: mergeProv("linkvertise"),
+          lootlabs: mergeProv("lootlabs"),
+          mtc_ads: mergeProv("mtc_ads"),
         },
       };
     }
@@ -774,7 +887,7 @@ async function startServer() {
         ...body.tierPermissions,
       };
     }
-    addAuditLog("GATEWAY_UPDATED", adminEmail, "Updated gateway, provider, or tier permissions config");
+    addAuditLog("GATEWAY_UPDATED", adminEmail, "Updated gateway, provider links, or tier permissions config");
     saveDb();
     res.json({ success: true, gateway: db.gateway, tierPermissions: db.tierPermissions });
   });

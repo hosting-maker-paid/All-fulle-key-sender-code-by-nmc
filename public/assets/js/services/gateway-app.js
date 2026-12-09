@@ -23,6 +23,14 @@
   const providerProgressTitle = document.getElementById("provider-progress-title");
   const providerProgressDesc = document.getElementById("provider-progress-desc");
   const providerProgressBar = document.getElementById("provider-progress-bar");
+  const checkpointPanel = document.getElementById("provider-checkpoint-panel");
+  const checkpointTitle = document.getElementById("checkpoint-title");
+  const checkpointDesc = document.getElementById("checkpoint-desc");
+  const openLinkBtn = document.getElementById("provider-open-link-btn");
+  const openLinkText = document.getElementById("provider-open-link-text");
+  const claimReadyBtn = document.getElementById("provider-claim-ready-btn");
+  const claimReadyText = document.getElementById("provider-claim-ready-text");
+  const checkpointBackBtn = document.getElementById("provider-checkpoint-back-btn");
 
   const userBar = document.getElementById("gateway-user-bar");
   const userNameEl = document.getElementById("gateway-user-name");
@@ -37,6 +45,20 @@
 
   let providerConfig = null;
   let gatewayConfig = null;
+  let activeCheckpointProvider = null;
+  let checkpointTimerId = null;
+
+  function sanitizeExternalUrl(raw) {
+    const val = String(raw || "").trim();
+    if (!val) return "";
+    try {
+      const parsed = new URL(val);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+    } catch {}
+    return "";
+  }
 
   function getOrCreateUid() {
     let uid = localStorage.getItem("site_access_uid");
@@ -198,9 +220,10 @@
         const tEl = document.getElementById("gateway-title");
         const sEl = document.getElementById("gateway-subtitle");
         const buyEl = document.getElementById("buy-key-card");
+        const safeBuyUrl = sanitizeExternalUrl(st.buyKeyUrl);
         if (tEl && st.title) tEl.textContent = st.title;
         if (sEl && st.subtitle) sEl.textContent = st.subtitle;
-        if (buyEl && st.buyKeyUrl) buyEl.href = st.buyKeyUrl;
+        if (buyEl && safeBuyUrl) buyEl.href = safeBuyUrl;
 
         if (googleBtn) googleBtn.classList.toggle("hidden", st.googleSignInEnabled === false);
         if (googleDivider) googleDivider.classList.toggle("hidden", st.googleSignInEnabled === false);
@@ -321,13 +344,30 @@
     }
   }
 
-  function openProviderModal() {
-    if (!providerModal) return;
+  function clearCheckpointTimer() {
+    if (checkpointTimerId) {
+      clearInterval(checkpointTimerId);
+      checkpointTimerId = null;
+    }
+  }
+
+  function resetModalPanels() {
+    clearCheckpointTimer();
+    activeCheckpointProvider = null;
     if (providerGrid) providerGrid.classList.remove("hidden");
     if (providerProgress) {
       providerProgress.classList.add("hidden");
       providerProgress.classList.remove("flex");
     }
+    if (checkpointPanel) {
+      checkpointPanel.classList.add("hidden");
+      checkpointPanel.classList.remove("flex");
+    }
+  }
+
+  function openProviderModal() {
+    if (!providerModal) return;
+    resetModalPanels();
     providerModal.classList.remove("hidden");
     providerModal.classList.add("flex");
     document.body.style.overflow = "hidden";
@@ -335,20 +375,17 @@
 
   function closeProviderModal() {
     if (!providerModal) return;
+    resetModalPanels();
     providerModal.classList.add("hidden");
     providerModal.classList.remove("flex");
     document.body.style.overflow = "";
   }
 
-  async function startProviderClaim(providerId) {
-    if (providerConfig && providerConfig.providers && providerConfig.providers[providerId]) {
-      const p = providerConfig.providers[providerId];
-      if (p.locked || !p.enabled) {
-        showMessage("This provider is currently locked by the admin.", true);
-        return;
-      }
+  async function issueClaimRequest(providerId) {
+    if (checkpointPanel) {
+      checkpointPanel.classList.add("hidden");
+      checkpointPanel.classList.remove("flex");
     }
-
     if (providerGrid) providerGrid.classList.add("hidden");
     if (providerProgress) {
       providerProgress.classList.remove("hidden");
@@ -359,10 +396,10 @@
     if (providerProgressDesc) providerProgressDesc.textContent = "Verifying checkpoint 1 of 2...";
     if (providerProgressBar) providerProgressBar.style.width = "35%";
 
-    await new Promise((r) => setTimeout(r, 850));
+    await new Promise((r) => setTimeout(r, 750));
     if (providerProgressDesc) providerProgressDesc.textContent = "Generating your unique access key...";
     if (providerProgressBar) providerProgressBar.style.width = "80%";
-    await new Promise((r) => setTimeout(r, 650));
+    await new Promise((r) => setTimeout(r, 550));
 
     try {
       const res = await fetch("/api/claim-provider-key", {
@@ -377,8 +414,16 @@
       if (res.ok && data.success && data.key) {
         if (providerProgressBar) providerProgressBar.style.width = "100%";
         if (keyInput) keyInput.value = data.key;
+        // Persist immediately so refreshing the gateway does not drop the claimed key
+        localStorage.setItem("site_access_key", data.key);
+        localStorage.setItem("site_access_key_expires", String(data.expiresAt ?? 0));
+        localStorage.setItem("rbx_key_tier", String(data.tier || "basic").toLowerCase());
+        localStorage.setItem("rbx_user_role", String(data.tier || "basic").toLowerCase());
         closeProviderModal();
-        showMessage(`Key generated (${data.durationHours}h ${String(data.tier).toUpperCase()}): ${data.key}. Click Confirm Key to enter!`, false);
+        showMessage(
+          `Key generated (${data.durationHours}h ${String(data.tier).toUpperCase()}): ${data.key}. Click Confirm Key to enter!`,
+          false
+        );
       } else {
         closeProviderModal();
         showMessage(data.error || "Could not generate key.", true);
@@ -387,6 +432,85 @@
       closeProviderModal();
       showMessage("Network error while claiming key.", true);
     }
+  }
+
+  async function startProviderClaim(providerId) {
+    const p = providerConfig?.providers?.[providerId];
+    if (p && (p.locked || !p.enabled)) {
+      showMessage("This provider is currently locked by the admin.", true);
+      return;
+    }
+
+    const safeTarget = p ? sanitizeExternalUrl(p.targetUrl) : "";
+    if (!safeTarget) {
+      await issueClaimRequest(providerId);
+      return;
+    }
+
+    // External Linkvertise / LootLabs / MTC Ads checkpoint flow
+    clearCheckpointTimer();
+    activeCheckpointProvider = providerId;
+    const labelMap = { linkvertise: "Linkvertise", lootlabs: "LootLabs", mtc_ads: "MTC Ads" };
+    const waitSec = Math.max(0, Number(p?.waitSeconds ?? 5));
+
+    if (providerGrid) providerGrid.classList.add("hidden");
+    if (providerProgress) {
+      providerProgress.classList.add("hidden");
+      providerProgress.classList.remove("flex");
+    }
+    if (checkpointPanel) {
+      checkpointPanel.classList.remove("hidden");
+      checkpointPanel.classList.add("flex");
+    }
+    if (checkpointTitle) checkpointTitle.textContent = `${labelMap[providerId] || providerId} Verification`;
+    if (checkpointDesc) {
+      checkpointDesc.textContent = `Open the ${labelMap[providerId] || providerId} link below and wait ${waitSec}s to unlock your free key.`;
+    }
+    if (openLinkBtn) openLinkBtn.href = safeTarget;
+    if (openLinkText) openLinkText.textContent = `Continue to ${labelMap[providerId] || providerId}`;
+    if (claimReadyBtn) claimReadyBtn.disabled = waitSec > 0;
+    if (claimReadyText) {
+      claimReadyText.textContent = waitSec > 0 ? "Open link above first" : "Verify & Generate Key";
+    }
+  }
+
+  if (openLinkBtn) {
+    openLinkBtn.addEventListener("click", () => {
+      if (!activeCheckpointProvider) return;
+      const p = providerConfig?.providers?.[activeCheckpointProvider];
+      let remaining = Math.max(0, Number(p?.waitSeconds ?? 5));
+      clearCheckpointTimer();
+
+      if (remaining === 0) {
+        if (claimReadyBtn) claimReadyBtn.disabled = false;
+        if (claimReadyText) claimReadyText.textContent = "Verify & Generate Key";
+        return;
+      }
+
+      if (claimReadyBtn) claimReadyBtn.disabled = true;
+      if (claimReadyText) claimReadyText.textContent = `Verifying (${remaining}s)...`;
+      checkpointTimerId = setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          clearCheckpointTimer();
+          if (claimReadyBtn) claimReadyBtn.disabled = false;
+          if (claimReadyText) claimReadyText.textContent = "Verify & Generate Key";
+        } else if (claimReadyText) {
+          claimReadyText.textContent = `Verifying (${remaining}s)...`;
+        }
+      }, 1000);
+    });
+  }
+
+  if (claimReadyBtn) {
+    claimReadyBtn.addEventListener("click", () => {
+      if (!activeCheckpointProvider || claimReadyBtn.disabled) return;
+      issueClaimRequest(activeCheckpointProvider);
+    });
+  }
+
+  if (checkpointBackBtn) {
+    checkpointBackBtn.addEventListener("click", resetModalPanels);
   }
 
   // Event listeners

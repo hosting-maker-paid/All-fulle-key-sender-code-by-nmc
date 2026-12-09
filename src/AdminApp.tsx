@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -17,6 +18,7 @@ import {
   KeyRound,
   Layers,
   LayoutDashboard,
+  Link2,
   Lock,
   LogOut,
   Megaphone,
@@ -47,6 +49,7 @@ type AdminTab =
   | 'overview'
   | 'keys'
   | 'gateway'
+  | 'links'
   | 'bans'
   | 'catalog'
   | 'communications'
@@ -85,6 +88,22 @@ interface ProviderSetting {
   tag: string;
   subtitle: string;
   cooldownMinutes: number;
+  targetUrl: string;
+  waitSeconds: number;
+}
+
+function getSafeExternalUrl(raw: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    // invalid URL
+  }
+  return '';
 }
 
 interface GatewayConfig {
@@ -779,6 +798,7 @@ export default function AdminApp() {
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'keys', label: 'Keys Manager', icon: <KeyRound className="w-4 h-4" />, badge: data?.stats.activeKeys },
+    { id: 'links', label: 'Provider Links', icon: <Link2 className="w-4 h-4" /> },
     { id: 'gateway', label: 'Gateway & Providers', icon: <Globe className="w-4 h-4" /> },
     { id: 'bans', label: 'Bans & Sessions', icon: <Ban className="w-4 h-4" />, badge: data?.stats.activeBans },
     { id: 'catalog', label: 'Store & Banners', icon: <Store className="w-4 h-4" /> },
@@ -1717,6 +1737,18 @@ export default function AdminApp() {
                                   className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white"
                                 />
                               </div>
+                              <div className="col-span-2">
+                                <label className="block text-[10px] text-slate-400 mb-1">
+                                  External Checkpoint Link (Optional)
+                                </label>
+                                <input
+                                  type="url"
+                                  value={p.targetUrl || ''}
+                                  onChange={(e) => setProv({ targetUrl: e.target.value })}
+                                  placeholder="https://..."
+                                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono"
+                                />
+                              </div>
                             </div>
                           </div>
                         );
@@ -1803,6 +1835,207 @@ export default function AdminApp() {
                       >
                         Save Gateway, Providers &amp; Permissions
                       </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* 3B. PROVIDER LINKS CATEGORY TAB */}
+              {tab === 'links' && gatewayDraft && (
+                <div className="space-y-6">
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                          <Link2 className="w-4 h-4 text-blue-400" />
+                          <span>Provider Links (Linkvertise, LootLabs &amp; MTC Ads)</span>
+                        </h2>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Set destination links for Free Key verification. Leave blank to issue keys with instant built-in verification.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => saveGatewayAndPerms()}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white cursor-pointer transition-colors"
+                      >
+                        Save Provider Links
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {(
+                        [
+                          {
+                            id: 'linkvertise' as ProviderId,
+                            title: 'Linkvertise Link',
+                            placeholder: 'https://linkvertise.com/...',
+                            accent: 'border-blue-500/30 bg-blue-500/5',
+                            pill: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
+                          },
+                          {
+                            id: 'lootlabs' as ProviderId,
+                            title: 'LootLabs Link',
+                            placeholder: 'https://loot-link.com/s?...',
+                            accent: 'border-violet-500/30 bg-violet-500/5',
+                            pill: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+                          },
+                          {
+                            id: 'mtc_ads' as ProviderId,
+                            title: 'MTC Ads Link',
+                            placeholder: 'https://...',
+                            accent: 'border-emerald-500/30 bg-emerald-500/5',
+                            pill: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+                          },
+                        ] as const
+                      ).map((meta) => {
+                        const prov = gatewayDraft.providers[meta.id];
+                        const safeHref = getSafeExternalUrl(prov.targetUrl || '');
+                        const setProv = (patch: Partial<ProviderSetting>) =>
+                          setGatewayDraft({
+                            ...gatewayDraft,
+                            providers: {
+                              ...gatewayDraft.providers,
+                              [meta.id]: { ...prov, ...patch },
+                            },
+                          });
+
+                        return (
+                          <div
+                            key={meta.id}
+                            className={`rounded-2xl border p-4 space-y-3.5 bg-slate-950 ${meta.accent}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase ${meta.pill}`}>
+                                  {meta.id.replace('_', ' ')}
+                                </span>
+                                <h3 className="text-sm font-bold text-white">{meta.title}</h3>
+                              </div>
+                              <span className="text-[11px] text-slate-400">
+                                {prov.duration}h {prov.tier.toUpperCase()}
+                              </span>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] text-slate-400 mb-1">
+                                Destination URL (http:// or https://)
+                              </label>
+                              <div className="flex gap-2">
+                                <input
+                                  type="url"
+                                  value={prov.targetUrl || ''}
+                                  onChange={(e) => setProv({ targetUrl: e.target.value })}
+                                  placeholder={meta.placeholder}
+                                  className="flex-1 bg-slate-900 border border-slate-800 focus:border-blue-500 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none"
+                                />
+                                {prov.targetUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setProv({ targetUrl: '' })}
+                                    className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
+                                    title="Clear URL"
+                                  >
+                                    Clear
+                                  </button>
+                                )}
+                                {safeHref && (
+                                  <a
+                                    href={safeHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-blue-300 flex items-center gap-1"
+                                  >
+                                    <span>Test</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                              <div>
+                                <label className="flex items-center gap-1 text-[11px] text-slate-400 mb-1">
+                                  <Clock className="w-3 h-3" />
+                                  <span>Wait Timer (sec)</span>
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={300}
+                                  value={prov.waitSeconds ?? 5}
+                                  onChange={(e) =>
+                                    setProv({
+                                      waitSeconds: Math.min(300, Math.max(0, Number(e.target.value) || 0)),
+                                    })
+                                  }
+                                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                                />
+                              </div>
+
+                              <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={prov.enabled}
+                                  onChange={(e) => setProv({ enabled: e.target.checked })}
+                                />
+                                <span>Enabled</span>
+                              </label>
+
+                              <label className="flex items-center gap-2 p-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-amber-300 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={prov.locked}
+                                  onChange={(e) => setProv({ locked: e.target.checked })}
+                                />
+                                <span>Locked</span>
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {/* Buy Key / VIP Store Link */}
+                      <div className="rounded-2xl border border-indigo-500/30 bg-slate-950 p-4 space-y-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase bg-indigo-500/15 text-indigo-300 border-indigo-500/30">
+                              BUY KEY
+                            </span>
+                            <h3 className="text-sm font-bold text-white">Buy Key / Discord VIP Link</h3>
+                          </div>
+                          <span className="text-[11px] text-slate-400">Gateway Card</span>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-400 mb-1">
+                            Storefront / Discord Invite URL
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              type="url"
+                              value={gatewayDraft.buyKeyUrl || ''}
+                              onChange={(e) =>
+                                setGatewayDraft({ ...gatewayDraft, buyKeyUrl: e.target.value })
+                              }
+                              placeholder="https://discord.gg/..."
+                              className="flex-1 bg-slate-900 border border-slate-800 focus:border-blue-500 rounded-xl px-3 py-2 text-xs text-white font-mono outline-none"
+                            />
+                            {getSafeExternalUrl(gatewayDraft.buyKeyUrl || '') && (
+                              <a
+                                href={getSafeExternalUrl(gatewayDraft.buyKeyUrl || '')}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-indigo-300 flex items-center gap-1"
+                              >
+                                <span>Test</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Opens when visitors click &ldquo;Buy Key · Instant VIP&rdquo; inside the Access Gateway modal.
+                        </p>
+                      </div>
                     </div>
                   </div>
                 </div>
